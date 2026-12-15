@@ -26,11 +26,12 @@
  *   therefore be done either with a history stack or by playing the opposite
  *   move. (The earlier row/column shear version did not have this property.)
  *
- * LOOKING AHEAD: MOVING GROUPS
- *   The plan is to later let a player slide a connected chunk of tiles as one
- *   unit. That is a small change to `move`: take a set of ids, check that none
- *   of their target cells is held by a tile outside the set, then run the same
- *   validity check on the result. It isn't built yet by choice.
+ * MOVING GROUPS
+ *   A player may slide a connected chunk of tiles as one unit (`moveGroup`).
+ *   The chosen tiles must be orthogonally connected to each other, none of
+ *   their target cells may be held by a tile outside the group, and the
+ *   resulting board must pass the same validity check. A single-tile move is
+ *   just a group of one. Group moves are reversible for the same reason.
  *
  * FILE LAYOUT
  *   1. Types and constants      5. Puzzle generation
@@ -212,31 +213,54 @@ export function bounds(state: State) {
 // 4. Moves and win detection
 // ---------------------------------------------------------------------------
 
+/** True if the tiles with these ids form one orthogonally connected group. */
+export function isConnectedGroup(state: State, ids: Iterable<number>): boolean {
+  const set = new Set(ids);
+  const tiles = state.filter((t) => set.has(t.id));
+  return tiles.length > 0 && tiles.length === set.size && reachableCount(tiles) === tiles.length;
+}
+
 /**
- * Moves tile `id` one cell in `dir`. Returns the new state, or null if the move
- * isn't allowed: unknown tile, target cell occupied, or the resulting board is
- * invalid (a tile that is holding the group together can't leave, and a tile
- * can't step to a cell where it would touch nothing).
+ * Moves every tile in `ids` one cell in `dir`, as one rigid unit. Returns the
+ * new state, or null if the move isn't allowed: an unknown id, the group isn't
+ * connected, a target cell is held by a tile outside the group, or the
+ * resulting board is invalid.
  */
-export function move(
+export function moveGroup(
   state: State,
-  id: number,
+  ids: Iterable<number>,
   dir: Dir,
   rule: ValidityRule = VALIDITY_RULE,
 ): State | null {
-  const tile = state.find((t) => t.id === id);
-  if (!tile) return null;
+  const set = new Set(ids);
+  if (!isConnectedGroup(state, set)) return null;
   const [dx, dy] = STEP[dir];
-  const nx = tile.x + dx;
-  const ny = tile.y + dy;
-  if (state.some((t) => t.x === nx && t.y === ny)) return null;
-  const next = state.map((t) => (t.id === id ? { ...t, x: nx, y: ny } : t));
+  const blockers = new Set(state.filter((t) => !set.has(t.id)).map((t) => key(t.x, t.y)));
+  for (const t of state) {
+    if (set.has(t.id) && blockers.has(key(t.x + dx, t.y + dy))) return null;
+  }
+  const next = state.map((t) => (set.has(t.id) ? { ...t, x: t.x + dx, y: t.y + dy } : t));
   return isValid(next, rule) ? next : null;
+}
+
+/** Moves a single tile `id` one cell in `dir`. See `moveGroup`. */
+export function move(state: State, id: number, dir: Dir, rule: ValidityRule = VALIDITY_RULE): State | null {
+  return moveGroup(state, [id], dir, rule);
+}
+
+/** The directions the group `ids` can legally move right now. */
+export function legalGroupDirs(
+  state: State,
+  ids: Iterable<number>,
+  rule: ValidityRule = VALIDITY_RULE,
+): Dir[] {
+  const list = [...ids];
+  return ALL_DIRS.filter((d) => moveGroup(state, list, d, rule) !== null);
 }
 
 /** The directions tile `id` can legally move right now. */
 export function legalDirs(state: State, id: number, rule: ValidityRule = VALIDITY_RULE): Dir[] {
-  return ALL_DIRS.filter((d) => move(state, id, d, rule) !== null);
+  return legalGroupDirs(state, [id], rule);
 }
 
 /** Won when every colour forms a single orthogonally connected group. */

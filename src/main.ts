@@ -7,8 +7,15 @@
  *     axis, up to one cell. Let go past 40% of the way and the move is played,
  *     otherwise the tile springs back. Directions the engine says are illegal
  *     only give a small rubber-band pull, so the board "feels" blocked.
- *   - Keyboard: Tab to a tile and press Space or Enter to select it, then use
- *     the arrow keys or WASD to move it. This also covers screen readers.
+ *   - Selecting groups: click a tile (or Tab to it and press Space/Enter) to
+ *     select it. Clicking a tile next to the selection adds it, so you can
+ *     build up any connected group. Clicking a selected tile removes it (if
+ *     that would split the group, only the clicked tile stays selected).
+ *     Clicking a tile that doesn't touch the selection starts a new one.
+ *     Escape clears the selection.
+ *   - Arrow keys or WASD move the whole selection one cell, if that is legal.
+ *   - Dragging a selected tile drags the whole selection; dragging any other
+ *     tile drags just that tile (and clears the selection).
  *   - Ctrl/Cmd+Z undoes.
  *
  * HOW RENDERING WORKS
@@ -23,7 +30,7 @@
  *   last item is the current one.
  */
 import './style.css';
-import { bounds, generateStart, isSolved, legalDirs, move, mulberry32 } from './game';
+import { bounds, generateStart, isConnectedGroup, isSolved, legalGroupDirs, moveGroup, mulberry32 } from './game';
 import type { Dir, State } from './game';
 
 // ---------------------------------------------------------------------------
@@ -63,7 +70,8 @@ const COLOR_NAMES = ['cobalt circle', 'saffron diamond', 'rose triangle', 'jade 
 let positions: State[] = [];
 let seed = 0;
 let cell = MAX_CELL; // current cell size in px, updated on every render
-let selectedId: number | null = null;
+/** Ids of the selected tiles. Always empty or one connected group. */
+let selected = new Set<number>();
 
 const tileEls = new Map<number, HTMLButtonElement>();
 
@@ -110,10 +118,10 @@ function render(animate = true): void {
       tileEls.set(t.id, el);
       board.append(el);
     }
-    // A tile under the pointer is positioned by the drag handler, not here.
-    if (drag?.id !== t.id) el.style.transform = place(t.x - minX + 1, t.y - minY + 1);
-    el.classList.toggle('selected', t.id === selectedId);
-    el.setAttribute('aria-pressed', String(t.id === selectedId));
+    // Tiles under the pointer are positioned by the drag handler, not here.
+    if (!drag?.ids.has(t.id)) el.style.transform = place(t.x - minX + 1, t.y - minY + 1);
+    el.classList.toggle('selected', selected.has(t.id));
+    el.setAttribute('aria-pressed', String(selected.has(t.id)));
     el.disabled = solved;
   }
 
@@ -140,8 +148,11 @@ function updateChrome(solved: boolean): void {
   const n = positions.length - 1;
   if (solved) {
     statusEl.textContent = `Solved in ${n} ${n === 1 ? 'move' : 'moves'}.`;
-  } else if (selectedId !== null) {
-    statusEl.textContent = 'Use the arrow keys to move the selected tile.';
+  } else if (selected.size > 0) {
+    statusEl.textContent =
+      selected.size === 1
+        ? 'Use the arrow keys to move the selected tile, or click a neighbour to add it.'
+        : `Use the arrow keys to move the ${selected.size} selected tiles together.`;
   } else {
     statusEl.textContent = 'Drag a tile to an empty spot beside it. Every tile must keep touching the group.';
   }
@@ -154,16 +165,26 @@ function updateChrome(solved: boolean): void {
 // Playing a move
 // ---------------------------------------------------------------------------
 
-function play(id: number, dir: Dir): boolean {
-  const next = move(current(), id, dir);
+function play(ids: Iterable<number>, dir: Dir): boolean {
+  const next = moveGroup(current(), ids, dir);
   if (!next) return false;
   positions.push(next);
   render();
   return true;
 }
 
+/** Click/activate a tile: grow, shrink or restart the selected group. */
 function select(id: number): void {
-  selectedId = selectedId === id ? null : id;
+  const state = current();
+  if (selected.has(id)) {
+    const rest = new Set(selected);
+    rest.delete(id);
+    // Removing a tile that holds the group together would split it.
+    selected = rest.size === 0 || isConnectedGroup(state, rest) ? rest : new Set([id]);
+  } else {
+    const grown = new Set(selected).add(id);
+    selected = isConnectedGroup(state, grown) ? grown : new Set([id]);
+  }
   render();
 }
 
@@ -184,12 +205,13 @@ function restart(): void {
 // ---------------------------------------------------------------------------
 
 interface Drag {
-  id: number;
+  id: number; // tile under the pointer
+  ids: ReadonlySet<number>; // every tile moving with it
   el: HTMLButtonElement;
   pointerId: number;
   startX: number; // pointer position at press
   startY: number;
-  legal: ReadonlySet<Dir>; // directions the engine allows for this tile
+  legal: ReadonlySet<Dir>; // directions the engine allows for this group
   dir: Dir | null; // direction the drag currently leans toward
   amount: number; // progress toward a move, in cells (0 to 1)
   moved: boolean; // true once the pointer has travelled past CLICK_SLOP
@@ -200,18 +222,21 @@ let drag: Drag | null = null;
 function startDrag(e: PointerEvent, id: number, el: HTMLButtonElement): void {
   if (drag || positions.length === 0 || isSolved(current()) || e.button !== 0) return;
   el.setPointerCapture(e.pointerId);
+  // Grabbing a selected tile drags the whole selection; otherwise just this tile.
+  const ids: ReadonlySet<number> = selected.has(id) ? new Set(selected) : new Set([id]);
   drag = {
     id,
+    ids,
     el,
     pointerId: e.pointerId,
     startX: e.clientX,
     startY: e.clientY,
-    legal: new Set(legalDirs(current(), id)),
+    legal: new Set(legalGroupDirs(current(), ids)),
     dir: null,
     amount: 0,
     moved: false,
   };
-  el.classList.add('dragging');
+  for (const i of ids) tileEls.get(i)?.classList.add('dragging');
   el.addEventListener('pointermove', onDragMove);
   el.addEventListener('pointerup', endDrag);
   el.addEventListener('pointercancel', cancelDrag);
@@ -237,18 +262,19 @@ function onDragMove(e: PointerEvent): void {
   const off = sign * drag.amount * cell;
   const state = current();
   const { minX, minY } = gridOrigin(state);
-  const t = state.find((s) => s.id === drag?.id);
-  if (!t) return;
   const ox = horizontal ? off : 0;
   const oy = horizontal ? 0 : off;
-  drag.el.style.transform = `translate(${(t.x - minX + 1) * cell + ox}px, ${(t.y - minY + 1) * cell + oy}px)`;
+  for (const t of state) {
+    const el = drag.ids.has(t.id) ? tileEls.get(t.id) : undefined;
+    if (el) el.style.transform = `translate(${(t.x - minX + 1) * cell + ox}px, ${(t.y - minY + 1) * cell + oy}px)`;
+  }
 }
 
 function finishDrag(): Drag | null {
   const d = drag;
   if (!d) return null;
   d.el.releasePointerCapture?.(d.pointerId);
-  d.el.classList.remove('dragging');
+  for (const i of d.ids) tileEls.get(i)?.classList.remove('dragging');
   d.el.removeEventListener('pointermove', onDragMove);
   d.el.removeEventListener('pointerup', endDrag);
   d.el.removeEventListener('pointercancel', cancelDrag);
@@ -264,8 +290,10 @@ function endDrag(e: PointerEvent): void {
     return;
   }
   const commit = d.dir !== null && d.legal.has(d.dir) && d.amount >= COMMIT_AT;
-  if (commit && d.dir) play(d.id, d.dir);
-  else render(); // spring back
+  if (!selected.has(d.id)) selected = new Set(); // dragged a lone tile: drop the old selection
+  if (commit && d.dir) {
+    if (!play(d.ids, d.dir)) render();
+  } else render(); // spring back
 }
 
 function cancelDrag(e: PointerEvent): void {
@@ -287,7 +315,7 @@ function loadPuzzle(newSeed: number): void {
   // Fresh puzzle: drop old elements so tiles don't animate in from the last game.
   board.replaceChildren();
   tileEls.clear();
-  selectedId = null;
+  selected = new Set();
   positions = [generateStart(mulberry32(seed))];
   // The URL hash fully describes the puzzle, so copying it shares the puzzle.
   window.history.replaceState(null, '', `#seed=${seed}`);
@@ -335,15 +363,15 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === 'Escape' && selectedId !== null) {
-    selectedId = null;
+  if (e.key === 'Escape' && selected.size > 0) {
+    selected = new Set();
     render();
     return;
   }
   const dir = KEY_DIRS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-  if (dir && selectedId !== null && !isSolved(current())) {
+  if (dir && selected.size > 0 && !isSolved(current())) {
     e.preventDefault(); // stop arrow keys from scrolling the page
-    play(selectedId, dir);
+    play(selected, dir);
   }
 });
 
