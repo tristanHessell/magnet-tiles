@@ -35,6 +35,10 @@ Other commands:
 
 The build uses relative paths, so `dist/` can be hosted from any folder (e.g. GitHub Pages).
 
+## Hosting on GitHub Pages
+
+`.github/workflows/deploy.yml` builds the site and publishes `dist/` to GitHub Pages on every push to `main` (it can also be run by hand from the Actions tab). One-time setup: in the repo's **Settings → Pages**, set **Source** to **GitHub Actions**.
+
 ## Project layout
 
 | File | Purpose |
