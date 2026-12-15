@@ -1,0 +1,218 @@
+/*
+ * Visual notes
+ *   - Four tile colours are paired with four different marks (circle, diamond,
+ *     triangle, square) so the puzzle is playable without telling hues apart.
+ *   - --cell is set from JS on #board and drives every size, so the whole board
+ *     scales from one number.
+ *   - Tiles animate only `transform`. While a tile is being dragged the
+ *     transition is switched off so it tracks the pointer exactly, then
+ *     switched back on so the release snaps smoothly.
+ */
+:root {
+  --ground: #e9e7f1;
+  --panel: #f8f7fc;
+  --ink: #25223d;
+  --muted: #6a6785;
+  --c0: #2c58d4; /* cobalt */
+  --c1: #f0b429; /* saffron */
+  --c2: #d9366f; /* rose */
+  --c3: #1f9d79; /* jade */
+  --ease: cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font: 16px/1.4 ui-rounded, 'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Quicksand, 'Segoe UI',
+    system-ui, sans-serif;
+}
+
+.app {
+  height: 100dvh;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 16px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 12px;
+}
+
+.top h1 {
+  margin: 0;
+  font-size: 1.6rem;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+}
+
+#status {
+  margin: 2px 0 0;
+  min-height: 1.4em;
+  color: var(--muted);
+}
+
+/* ---- Stage and board ---------------------------------------------------- */
+
+.stage {
+  display: grid;
+  overflow: auto;
+  background: var(--panel);
+  border-radius: 20px;
+  transition: box-shadow 0.2s;
+}
+
+.stage.solved {
+  box-shadow: inset 0 0 0 3px var(--c3);
+}
+
+.board {
+  position: relative;
+  margin: auto; /* centres, and stays reachable by scrolling if it overflows */
+}
+
+/* ---- Tiles -------------------------------------------------------------- */
+
+.tile {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--cell);
+  height: var(--cell);
+  padding: 0;
+  /* A transparent border plus background-clip makes the gaps between tiles. */
+  border: calc(var(--cell) * 0.05) solid transparent;
+  background-clip: padding-box;
+  border-radius: calc(var(--cell) * 0.24);
+  cursor: grab;
+  touch-action: none; /* lets touch screens drag instead of scrolling */
+  user-select: none;
+  transition: transform 0.16s var(--ease), box-shadow 0.12s;
+  --mark: rgb(255 255 255 / 0.85);
+}
+
+.tile::after {
+  content: '';
+  position: absolute;
+  inset: 30%;
+  background: var(--mark);
+}
+
+.tile.c0 {
+  background-color: var(--c0);
+}
+.tile.c0::after {
+  border-radius: 50%;
+}
+
+.tile.c1 {
+  background-color: var(--c1);
+  --mark: rgb(37 34 61 / 0.75);
+}
+.tile.c1::after {
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+
+.tile.c2 {
+  background-color: var(--c2);
+}
+.tile.c2::after {
+  clip-path: polygon(50% 5%, 100% 90%, 0 90%);
+}
+
+.tile.c3 {
+  background-color: var(--c3);
+}
+.tile.c3::after {
+  border-radius: 18%;
+}
+
+.tile:disabled {
+  cursor: default;
+}
+
+/* A selected tile gets a ring just outside its painted area. */
+.tile.selected {
+  box-shadow: 0 0 0 calc(var(--cell) * 0.05) var(--ink);
+}
+
+.tile:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* While dragging: follow the pointer with no easing, and sit above the rest. */
+.tile.dragging {
+  cursor: grabbing;
+  z-index: 2;
+  transition: none;
+  box-shadow: 0 calc(var(--cell) * 0.08) calc(var(--cell) * 0.2) rgb(37 34 61 / 0.35);
+}
+
+.stage.instant .tile {
+  transition: none;
+}
+
+/* ---- Toolbar ------------------------------------------------------------ */
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.moves {
+  margin-left: 4px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.btn {
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid rgb(37 34 61 / 0.2);
+  border-radius: 999px;
+  padding: 0.45em 0.95em;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn.primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile,
+  .stage {
+    transition: none;
+  }
+}

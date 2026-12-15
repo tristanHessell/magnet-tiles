@@ -1,0 +1,353 @@
+/**
+ * main.ts: the browser UI. No framework: the game engine (game.ts) is pure,
+ * so this file only draws a State and turns input into moves.
+ *
+ * INPUT
+ *   - Drag a tile toward a neighbouring cell. It follows the pointer along one
+ *     axis, up to one cell. Let go past 40% of the way and the move is played,
+ *     otherwise the tile springs back. Directions the engine says are illegal
+ *     only give a small rubber-band pull, so the board "feels" blocked.
+ *   - Keyboard: Tab to a tile and press Space or Enter to select it, then use
+ *     the arrow keys or WASD to move it. This also covers screen readers.
+ *   - Ctrl/Cmd+Z undoes.
+ *
+ * HOW RENDERING WORKS
+ *   - Each tile is one <button>, created once and kept in `tileEls` by tile id.
+ *     Moving a tile only changes its CSS transform, and the CSS transition does
+ *     the sliding. Recreating the elements would kill the animation.
+ *   - The board is drawn relative to the bounding box of the tiles, plus a
+ *     one-cell margin on every side so a tile has room to be dragged outward.
+ *
+ * STATE
+ *   `positions` is the undo stack: positions[0] is the starting board and the
+ *   last item is the current one.
+ */
+import './style.css';
+import { bounds, generateStart, isSolved, legalDirs, move, mulberry32 } from './game';
+import type { Dir, State } from './game';
+
+// ---------------------------------------------------------------------------
+// DOM lookups
+// ---------------------------------------------------------------------------
+
+function $<T extends HTMLElement>(selector: string): T {
+  const el = document.querySelector<T>(selector);
+  if (!el) throw new Error(`Missing element: ${selector}`);
+  return el;
+}
+
+const stage = $<HTMLElement>('#stage');
+const board = $<HTMLElement>('#board');
+const statusEl = $<HTMLElement>('#status');
+const movesEl = $<HTMLElement>('#moves');
+const undoBtn = $<HTMLButtonElement>('#undo');
+const restartBtn = $<HTMLButtonElement>('#restart');
+const newBtn = $<HTMLButtonElement>('#new');
+const shareBtn = $<HTMLButtonElement>('#share');
+
+// ---------------------------------------------------------------------------
+// App state
+// ---------------------------------------------------------------------------
+
+const MIN_CELL = 18;
+const MAX_CELL = 72;
+/** Fraction of a cell a drag must cover to count as a move. */
+const COMMIT_AT = 0.4;
+/** How far (in cells) a tile may be pulled toward a blocked direction. */
+const RUBBER_BAND = 0.12;
+/** Pointer travel (px) below which a press counts as a click, not a drag. */
+const CLICK_SLOP = 5;
+
+const COLOR_NAMES = ['cobalt circle', 'saffron diamond', 'rose triangle', 'jade square'];
+
+let positions: State[] = [];
+let seed = 0;
+let cell = MAX_CELL; // current cell size in px, updated on every render
+let selectedId: number | null = null;
+
+const tileEls = new Map<number, HTMLButtonElement>();
+
+const current = (): State => positions[positions.length - 1];
+
+/** Translate for a grid cell position at the current cell size. */
+const place = (gx: number, gy: number): string => `translate(${gx * cell}px, ${gy * cell}px)`;
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+/** Where each tile sits in the drawn grid, relative to the bounding box. */
+function gridOrigin(state: State): { minX: number; minY: number; w: number; h: number } {
+  const b = bounds(state);
+  return { minX: b.minX, minY: b.minY, w: b.maxX - b.minX + 1, h: b.maxY - b.minY + 1 };
+}
+
+/**
+ * Draws `current()`.
+ * @param animate false skips transitions (used when the window resizes, so
+ *                tiles don't lag behind the new cell size).
+ */
+function render(animate = true): void {
+  if (positions.length === 0) return;
+  const state = current();
+  const { minX, minY, w, h } = gridOrigin(state);
+
+  // Pick the biggest cell that fits the board plus its one-cell margin.
+  const rect = stage.getBoundingClientRect();
+  const fit = Math.floor(Math.min(rect.width / (w + 2), rect.height / (h + 2)));
+  cell = Math.max(MIN_CELL, Math.min(MAX_CELL, fit));
+
+  stage.classList.toggle('instant', !animate);
+  board.style.setProperty('--cell', `${cell}px`);
+  board.style.width = `${(w + 2) * cell}px`;
+  board.style.height = `${(h + 2) * cell}px`;
+
+  const solved = isSolved(state);
+  for (const t of state) {
+    let el = tileEls.get(t.id);
+    if (!el) {
+      el = createTile(t.id, t.color);
+      tileEls.set(t.id, el);
+      board.append(el);
+    }
+    // A tile under the pointer is positioned by the drag handler, not here.
+    if (drag?.id !== t.id) el.style.transform = place(t.x - minX + 1, t.y - minY + 1);
+    el.classList.toggle('selected', t.id === selectedId);
+    el.setAttribute('aria-pressed', String(t.id === selectedId));
+    el.disabled = solved;
+  }
+
+  stage.classList.toggle('solved', solved);
+  updateChrome(solved);
+}
+
+function createTile(id: number, color: number): HTMLButtonElement {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = `tile c${color}`;
+  el.setAttribute('aria-label', `${COLOR_NAMES[color]} tile`);
+  el.addEventListener('pointerdown', (e) => startDrag(e, id, el));
+  el.addEventListener('click', (e) => {
+    // Pointer clicks are handled in endDrag. This only catches keyboard
+    // activation (Space/Enter), which reports detail === 0.
+    if (e.detail === 0) select(id);
+  });
+  return el;
+}
+
+/** Status line and toolbar. Everything that isn't the board itself. */
+function updateChrome(solved: boolean): void {
+  const n = positions.length - 1;
+  if (solved) {
+    statusEl.textContent = `Solved in ${n} ${n === 1 ? 'move' : 'moves'}.`;
+  } else if (selectedId !== null) {
+    statusEl.textContent = 'Use the arrow keys to move the selected tile.';
+  } else {
+    statusEl.textContent = 'Drag a tile to an empty spot beside it. Every tile must keep touching the group.';
+  }
+  movesEl.textContent = positions.length > 0 ? `Moves: ${n}` : '';
+  undoBtn.disabled = n < 1;
+  restartBtn.disabled = n < 1;
+}
+
+// ---------------------------------------------------------------------------
+// Playing a move
+// ---------------------------------------------------------------------------
+
+function play(id: number, dir: Dir): boolean {
+  const next = move(current(), id, dir);
+  if (!next) return false;
+  positions.push(next);
+  render();
+  return true;
+}
+
+function select(id: number): void {
+  selectedId = selectedId === id ? null : id;
+  render();
+}
+
+function undo(): void {
+  if (positions.length < 2) return;
+  positions.pop();
+  render();
+}
+
+function restart(): void {
+  if (positions.length < 2) return;
+  positions = [positions[0]];
+  render();
+}
+
+// ---------------------------------------------------------------------------
+// Dragging
+// ---------------------------------------------------------------------------
+
+interface Drag {
+  id: number;
+  el: HTMLButtonElement;
+  pointerId: number;
+  startX: number; // pointer position at press
+  startY: number;
+  legal: ReadonlySet<Dir>; // directions the engine allows for this tile
+  dir: Dir | null; // direction the drag currently leans toward
+  amount: number; // progress toward a move, in cells (0 to 1)
+  moved: boolean; // true once the pointer has travelled past CLICK_SLOP
+}
+
+let drag: Drag | null = null;
+
+function startDrag(e: PointerEvent, id: number, el: HTMLButtonElement): void {
+  if (drag || positions.length === 0 || isSolved(current()) || e.button !== 0) return;
+  el.setPointerCapture(e.pointerId);
+  drag = {
+    id,
+    el,
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    legal: new Set(legalDirs(current(), id)),
+    dir: null,
+    amount: 0,
+    moved: false,
+  };
+  el.classList.add('dragging');
+  el.addEventListener('pointermove', onDragMove);
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', cancelDrag);
+}
+
+function onDragMove(e: PointerEvent): void {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const dx = e.clientX - drag.startX;
+  const dy = e.clientY - drag.startY;
+  if (Math.hypot(dx, dy) > CLICK_SLOP) drag.moved = true;
+
+  // Follow whichever axis the pointer has travelled further along.
+  const horizontal = Math.abs(dx) >= Math.abs(dy);
+  const dir: Dir = horizontal ? (dx >= 0 ? 'right' : 'left') : dy >= 0 ? 'down' : 'up';
+  const distance = (horizontal ? Math.abs(dx) : Math.abs(dy)) / cell;
+  const allowed = drag.legal.has(dir);
+
+  drag.dir = dir;
+  drag.amount = Math.min(distance, allowed ? 1 : RUBBER_BAND);
+
+  // Offset in px along the chosen axis only.
+  const sign = dir === 'right' || dir === 'down' ? 1 : -1;
+  const off = sign * drag.amount * cell;
+  const state = current();
+  const { minX, minY } = gridOrigin(state);
+  const t = state.find((s) => s.id === drag?.id);
+  if (!t) return;
+  const ox = horizontal ? off : 0;
+  const oy = horizontal ? 0 : off;
+  drag.el.style.transform = `translate(${(t.x - minX + 1) * cell + ox}px, ${(t.y - minY + 1) * cell + oy}px)`;
+}
+
+function finishDrag(): Drag | null {
+  const d = drag;
+  if (!d) return null;
+  d.el.releasePointerCapture?.(d.pointerId);
+  d.el.classList.remove('dragging');
+  d.el.removeEventListener('pointermove', onDragMove);
+  d.el.removeEventListener('pointerup', endDrag);
+  d.el.removeEventListener('pointercancel', cancelDrag);
+  drag = null; // clear before render so the tile gets its transform back
+  return d;
+}
+
+function endDrag(e: PointerEvent): void {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const d = finishDrag() as Drag;
+  if (!d.moved) {
+    select(d.id); // a plain click selects the tile for keyboard play
+    return;
+  }
+  const commit = d.dir !== null && d.legal.has(d.dir) && d.amount >= COMMIT_AT;
+  if (commit && d.dir) play(d.id, d.dir);
+  else render(); // spring back
+}
+
+function cancelDrag(e: PointerEvent): void {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  finishDrag();
+  render();
+}
+
+// ---------------------------------------------------------------------------
+// New puzzles and sharing
+// ---------------------------------------------------------------------------
+
+function randomSeed(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0];
+}
+
+function loadPuzzle(newSeed: number): void {
+  seed = newSeed;
+  // Fresh puzzle: drop old elements so tiles don't animate in from the last game.
+  board.replaceChildren();
+  tileEls.clear();
+  selectedId = null;
+  positions = [generateStart(mulberry32(seed))];
+  // The URL hash fully describes the puzzle, so copying it shares the puzzle.
+  window.history.replaceState(null, '', `#seed=${seed}`);
+  render(false);
+}
+
+function readHash(): number | null {
+  const raw = new URLSearchParams(window.location.hash.slice(1)).get('seed');
+  const n = Number(raw);
+  return raw !== null && Number.isInteger(n) && n >= 0 && n <= 0xffffffff ? n : null;
+}
+
+// ---------------------------------------------------------------------------
+// Wiring
+// ---------------------------------------------------------------------------
+
+undoBtn.addEventListener('click', undo);
+restartBtn.addEventListener('click', restart);
+newBtn.addEventListener('click', () => loadPuzzle(randomSeed()));
+shareBtn.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(window.location.href);
+    shareBtn.textContent = 'Copied';
+  } catch {
+    shareBtn.textContent = 'Copy failed';
+  }
+  window.setTimeout(() => (shareBtn.textContent = 'Copy link'), 1500);
+});
+
+const KEY_DIRS: Record<string, Dir> = {
+  ArrowUp: 'up',
+  ArrowDown: 'down',
+  ArrowLeft: 'left',
+  ArrowRight: 'right',
+  w: 'up',
+  s: 'down',
+  a: 'left',
+  d: 'right',
+};
+
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    undo();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'Escape' && selectedId !== null) {
+    selectedId = null;
+    render();
+    return;
+  }
+  const dir = KEY_DIRS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  if (dir && selectedId !== null && !isSolved(current())) {
+    e.preventDefault(); // stop arrow keys from scrolling the page
+    play(selectedId, dir);
+  }
+});
+
+// Cell size depends on the stage size, so redraw (without animating) on resize.
+new ResizeObserver(() => render(false)).observe(stage);
+
+loadPuzzle(readHash() ?? randomSeed());
