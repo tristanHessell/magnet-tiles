@@ -18,18 +18,26 @@ Each colour also has its own mark (circle, diamond, triangle, square), so the ga
 
 ## Running it
 
-This repo contains the source files only, not a `package.json`. To set it up:
+Requires Node.js 18 or newer.
 
 ```sh
-npm create vite@latest magnet-tiles -- --template vanilla-ts
-cd magnet-tiles
-# copy index.html and src/ from this project over the template's files,
-# then delete the template's counter.ts and unused assets
 npm install
-npm run dev
+npm run dev       # starts Vite at http://localhost:5173 and opens the browser
 ```
 
-Other useful commands are `npm run build` and `npx tsc --noEmit`.
+Other commands:
+
+| Command | What it does |
+| --- | --- |
+| `npm run build` | Type-checks, then builds a static site into `dist/` |
+| `npm run preview` | Serves the built `dist/` locally |
+| `npm run typecheck` | Runs `tsc --noEmit` only |
+
+The build uses relative paths, so `dist/` can be hosted from any folder (e.g. GitHub Pages).
+
+## Hosting on GitHub Pages
+
+`.github/workflows/deploy.yml` builds the site and publishes `dist/` to GitHub Pages on every push to `main` (it can also be run by hand from the Actions tab). One-time setup: in the repo's **Settings → Pages**, set **Source** to **GitHub Actions**.
 
 ## Project layout
 
@@ -39,6 +47,8 @@ Other useful commands are `npm run build` and `npx tsc --noEmit`.
 | `src/main.ts` | The UI: draws the board, handles dragging and keys, keeps the undo stack. |
 | `src/style.css` | Layout, tile colours and marks, animation. |
 | `index.html` | Page shell. |
+| `vite.config.ts` | Dev server and build settings. |
+| `tsconfig.json` | Strict TypeScript settings. |
 
 ## How it works
 
