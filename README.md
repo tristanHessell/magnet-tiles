@@ -12,7 +12,9 @@ The board holds 16 tiles in four colours, four tiles of each colour. They start 
 - A move is only allowed if the **whole board is still one connected group** afterwards, where tiles touch along their sides, not just at corners. A tile that is holding two parts together can't be pulled away, and a tile can't step to a spot where it would touch nothing. Blocked drags only give a small tug.
 - You win when the tiles of each colour form one connected group. The four groups can sit anywhere on the board.
 
-Keyboard: click or Tab to a tile and press Space or Enter to select it, then move it with the arrow keys or WASD. `Escape` deselects, `Ctrl/Cmd+Z` undoes.
+- **Move several tiles at once:** click a tile to select it, then click tiles next to the selection to add them, building up any connected group. The arrow keys (or WASD) then move the whole group one cell, if the result is still valid. Dragging a selected tile drags the whole group. Clicking a selected tile removes it; clicking a tile that doesn't touch the selection starts a new one.
+
+Keyboard: Tab to a tile and press Space or Enter to select it (or add it to the group), then move with the arrow keys or WASD. `Escape` deselects, `Ctrl/Cmd+Z` undoes.
 
 Each colour also has its own mark (circle, diamond, triangle, square), so the game doesn't depend on telling hues apart.
 
@@ -34,6 +36,10 @@ Other commands:
 | `npm run typecheck` | Runs `tsc --noEmit` only |
 
 The build uses relative paths, so `dist/` can be hosted from any folder (e.g. GitHub Pages).
+
+## Commit messages
+
+All commits must follow [Conventional Commits](https://www.conventionalcommits.org) (`feat: …`, `fix: …`, `docs: …`, `chore: …`, etc.). `npm install` sets up a Husky `commit-msg` hook that runs commitlint locally, and the **Commit messages** GitHub workflow checks every push and pull request.
 
 ## Hosting on GitHub Pages
 
@@ -87,7 +93,7 @@ Randomness comes from a seeded generator (`mulberry32`), so the same seed always
 
 ### Rendering and dragging
 
-Each tile is one `<button>`, created once and kept by tile id. Moving a tile changes only its CSS transform, and the transition does the sliding. While you drag, the transition is switched off so the tile tracks the pointer exactly, then switched back on so the release snaps smoothly. The drag follows whichever axis the pointer has travelled further along, and the engine's `legalDirs` decides whether that direction is allowed.
+Each tile is one `<button>`, created once and kept by tile id. Moving a tile changes only its CSS transform, and the transition does the sliding. While you drag, the transition is switched off so the tile tracks the pointer exactly, then switched back on so the release snaps smoothly. The drag follows whichever axis the pointer has travelled further along, and the engine's `legalGroupDirs` decides whether that direction is allowed.
 
 The board is drawn relative to the bounding box of the tiles, with a one-cell margin on every side. The cell size is chosen from the available space on every resize.
 
@@ -99,7 +105,6 @@ With no server there is no shared history. The plan is to run it from an offline
 
 ## Ideas for later
 
-- **Moving groups:** slide a connected chunk of tiles as one unit. In the engine this is a small change to `move`: take a set of ids, check that none of their target cells is held by a tile outside the set, then run the same validity check. The open question is the interaction (select first, push a train of tiles, drag a rectangle).
 - **A better start heuristic**, for example scoring how scattered each colour is.
 
 ## Known limitations
