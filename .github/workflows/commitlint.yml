@@ -20,8 +20,20 @@ jobs:
         if: github.event_name == 'pull_request'
         run: npx commitlint --from ${{ github.event.pull_request.base.sha }} --to ${{ github.event.pull_request.head.sha }} --verbose
       - name: Lint pushed commits
-        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
-        run: npx commitlint --from ${{ github.event.before }} --to ${{ github.event.after }} --verbose
-      - name: Lint last commit (new branch)
-        if: github.event_name == 'push' && github.event.before == '0000000000000000000000000000000000000000'
-        run: npx commitlint --last --verbose
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          # BEFORE is all zeros for a new branch, and is missing from the clone
+          # after a force-push. Then lint everything the branch adds to main.
+          if git merge-base --is-ancestor "$BEFORE" "$AFTER" 2>/dev/null; then
+            from=$BEFORE
+          else
+            from=$(git merge-base origin/main "$AFTER")
+          fi
+          if [ "$from" = "$AFTER" ]; then
+            npx commitlint --last --verbose # nothing new, e.g. a branch created at main
+          else
+            npx commitlint --from "$from" --to "$AFTER" --verbose
+          fi
