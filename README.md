@@ -13,6 +13,7 @@ The board holds 16 tiles in four colours, four tiles of each colour. They start 
 - You win when the tiles of each colour form one connected group. The four groups can sit anywhere on the board.
 
 - **Move several tiles at once:** click a tile to select it, then click tiles next to the selection to add them, building up any connected group. The arrow keys (or WASD) then move the whole group one cell, if the result is still valid. Dragging a selected tile drags the whole group. Clicking a selected tile removes it; clicking a tile that doesn't touch the selection starts a new one.
+- **Select with a box:** press on empty space, with a mouse or a finger, and drag a box around the tiles you want. A tile counts once its centre is inside. A selection has to be one connected group, so if the box catches separate groups, only the biggest is selected. Clicking empty space deselects.
 
 Keyboard: Tab to a tile and press Space or Enter to select it (or add it to the group), then move with the arrow keys or WASD. `Escape` deselects, `Ctrl/Cmd+Z` undoes.
 
