@@ -13,6 +13,11 @@
  *     that would split the group, only the clicked tile stays selected).
  *     Clicking a tile that doesn't touch the selection starts a new one.
  *     Escape clears the selection.
+ *   - Box select: press on empty space and drag a box (mouse or finger). Tiles
+ *     whose centre is inside become the selection, updated live. A selection
+ *     has to be connected, so if the box catches separate groups the biggest
+ *     one is used. An empty box, or a plain click on empty space, deselects.
+ *     Escape during the drag puts the old selection back.
  *   - Arrow keys or WASD move the whole selection one cell, if that is legal.
  *   - Dragging a selected tile drags the whole selection; dragging any other
  *     tile drags just that tile (and clears the selection).
@@ -30,7 +35,16 @@
  *   last item is the current one.
  */
 import './style.css';
-import { bounds, generateStart, isConnectedGroup, isSolved, legalGroupDirs, moveGroup, mulberry32 } from './game';
+import {
+  bounds,
+  generateStart,
+  isConnectedGroup,
+  isSolved,
+  largestConnectedGroup,
+  legalGroupDirs,
+  moveGroup,
+  mulberry32,
+} from './game';
 import type { Dir, State } from './game';
 
 // ---------------------------------------------------------------------------
@@ -146,13 +160,16 @@ function createTile(id: number, color: number): HTMLButtonElement {
 /** Status line and toolbar. Everything that isn't the board itself. */
 function updateChrome(solved: boolean): void {
   const n = positions.length - 1;
-  if (solved) {
+  if (boxSelect) {
+    // Leave the status alone mid-drag: if its text wrapped differently, the
+    // stage would resize and the tiles would shift under the box.
+  } else if (solved) {
     statusEl.textContent = `Solved in ${n} ${n === 1 ? 'move' : 'moves'}.`;
   } else if (selected.size > 0) {
     statusEl.textContent =
       selected.size === 1
         ? 'Use the arrow keys to move the selected tile, or click a neighbour to add it.'
-        : `Use the arrow keys to move the ${selected.size} selected tiles together.`;
+        : `Drag any of the ${selected.size} selected tiles, or use the arrow keys, to move them together.`;
   } else {
     statusEl.textContent = 'Drag a tile to an empty spot beside it. Every tile must keep touching the group.';
   }
@@ -220,7 +237,7 @@ interface Drag {
 let drag: Drag | null = null;
 
 function startDrag(e: PointerEvent, id: number, el: HTMLButtonElement): void {
-  if (drag || positions.length === 0 || isSolved(current()) || e.button !== 0) return;
+  if (drag || boxSelect || positions.length === 0 || isSolved(current()) || e.button !== 0) return;
   el.setPointerCapture(e.pointerId);
   // Grabbing a selected tile drags the whole selection; otherwise just this tile.
   const ids: ReadonlySet<number> = selected.has(id) ? new Set(selected) : new Set([id]);
@@ -303,6 +320,81 @@ function cancelDrag(e: PointerEvent): void {
 }
 
 // ---------------------------------------------------------------------------
+// Box selection
+// ---------------------------------------------------------------------------
+
+interface BoxSelect {
+  el: HTMLElement; // the drawn rectangle
+  pointerId: number;
+  startX: number; // pointer position at press
+  startY: number;
+  before: Set<number>; // selection to restore if the drag is cancelled
+}
+
+let boxSelect: BoxSelect | null = null;
+
+function startBoxSelect(e: PointerEvent): void {
+  // Presses on tiles bubble up to the stage too; those belong to startDrag.
+  if (e.target !== stage && e.target !== board) return;
+  if (drag || boxSelect || isSolved(current()) || e.button !== 0) return;
+  stage.setPointerCapture(e.pointerId);
+  const el = document.createElement('div');
+  el.className = 'select-box';
+  stage.append(el);
+  boxSelect = { el, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, before: selected };
+}
+
+function onBoxMove(e: PointerEvent): void {
+  if (!boxSelect || e.pointerId !== boxSelect.pointerId) return;
+  const { el, startX, startY } = boxSelect;
+  // Keep the box inside the stage, even when the pointer leaves it.
+  const s = stage.getBoundingClientRect();
+  const x = Math.max(s.left, Math.min(s.right, e.clientX));
+  const y = Math.max(s.top, Math.min(s.bottom, e.clientY));
+  const left = Math.min(startX, x);
+  const right = Math.max(startX, x);
+  const top = Math.min(startY, y);
+  const bottom = Math.max(startY, y);
+  el.style.transform = `translate(${left}px, ${top}px)`;
+  el.style.width = `${right - left}px`;
+  el.style.height = `${bottom - top}px`;
+
+  const state = current();
+  const { minX, minY } = gridOrigin(state);
+  const b = board.getBoundingClientRect();
+  const inside = state.filter((t) => {
+    const cx = b.left + (t.x - minX + 1.5) * cell;
+    const cy = b.top + (t.y - minY + 1.5) * cell;
+    return cx >= left && cx <= right && cy >= top && cy <= bottom;
+  });
+  const next = largestConnectedGroup(state, inside.map((t) => t.id));
+  if (next.size === selected.size && [...next].every((id) => selected.has(id))) return;
+  selected = next;
+  render();
+}
+
+function finishBoxSelect(): void {
+  if (!boxSelect) return;
+  const { el, pointerId } = boxSelect;
+  boxSelect = null; // clear before render so the status line updates
+  if (stage.hasPointerCapture(pointerId)) stage.releasePointerCapture(pointerId);
+  el.remove();
+  render();
+}
+
+function endBoxSelect(e: PointerEvent): void {
+  if (!boxSelect || e.pointerId !== boxSelect.pointerId) return;
+  onBoxMove(e); // a plain click never moved, so this is what deselects
+  finishBoxSelect();
+}
+
+function cancelBoxSelect(): void {
+  if (!boxSelect) return;
+  selected = boxSelect.before;
+  finishBoxSelect();
+}
+
+// ---------------------------------------------------------------------------
 // New puzzles and sharing
 // ---------------------------------------------------------------------------
 
@@ -311,6 +403,7 @@ function randomSeed(): number {
 }
 
 function loadPuzzle(newSeed: number): void {
+  cancelBoxSelect();
   seed = newSeed;
   // Fresh puzzle: drop old elements so tiles don't animate in from the last game.
   board.replaceChildren();
@@ -331,6 +424,13 @@ function readHash(): number | null {
 // ---------------------------------------------------------------------------
 // Wiring
 // ---------------------------------------------------------------------------
+
+stage.addEventListener('pointerdown', startBoxSelect);
+stage.addEventListener('pointermove', onBoxMove);
+stage.addEventListener('pointerup', endBoxSelect);
+stage.addEventListener('pointercancel', (e) => {
+  if (e.pointerId === boxSelect?.pointerId) cancelBoxSelect();
+});
 
 undoBtn.addEventListener('click', undo);
 restartBtn.addEventListener('click', restart);
@@ -357,6 +457,11 @@ const KEY_DIRS: Record<string, Dir> = {
 };
 
 window.addEventListener('keydown', (e) => {
+  if (boxSelect) {
+    // The board must hold still while a box is being drawn over it.
+    if (e.key === 'Escape') cancelBoxSelect();
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
     e.preventDefault();
     undo();

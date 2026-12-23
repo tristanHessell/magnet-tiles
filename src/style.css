@@ -67,6 +67,9 @@ body {
   overflow: auto;
   background: var(--panel);
   border-radius: 20px;
+  touch-action: none; /* a finger on empty space draws a selection box */
+  user-select: none;
+  -webkit-user-select: none;
   transition: box-shadow 0.2s;
 }
 
@@ -77,6 +80,18 @@ body {
 .board {
   position: relative;
   margin: auto; /* centres, and stays reachable by scrolling if it overflows */
+}
+
+/* The rectangle drawn while box-selecting. Positioned in viewport px from JS. */
+.select-box {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  pointer-events: none;
+  background: rgb(37 34 61 / 0.1);
+  outline: 1.5px dashed var(--ink);
+  outline-offset: -1.5px;
 }
 
 /* ---- Tiles -------------------------------------------------------------- */

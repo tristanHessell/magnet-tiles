@@ -221,6 +221,23 @@ export function isConnectedGroup(state: State, ids: Iterable<number>): boolean {
 }
 
 /**
+ * The biggest connected group within `ids`, or an empty set if `ids` is empty.
+ * On a tie, the group whose first tile comes earliest in `state` wins.
+ */
+export function largestConnectedGroup(state: State, ids: Iterable<number>): Set<number> {
+  const set = new Set(ids);
+  let rest = state.filter((t) => set.has(t.id));
+  let best: Tile[] = [];
+  while (rest.length > best.length) {
+    const reached = floodFrom(rest[0], rest);
+    const group = rest.filter((t) => reached.has(key(t.x, t.y)));
+    if (group.length > best.length) best = group;
+    rest = rest.filter((t) => !reached.has(key(t.x, t.y)));
+  }
+  return new Set(best.map((t) => t.id));
+}
+
+/**
  * Moves every tile in `ids` one cell in `dir`, as one rigid unit. Returns the
  * new state, or null if the move isn't allowed: an unknown id, the group isn't
  * connected, a target cell is held by a tile outside the group, or the
